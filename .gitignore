@@ -17,3 +17,23 @@ kind_project/viewer/*
 !kind_project/viewer/app.js
 !kind_project/viewer/data.js
 !kind_project/viewer/plotly.min.js
+
+# GitHub Pages 로 서비스하는 정적 페이지에서 Jekyll 처리 끄기
+!.nojekyll
+
+# 배당 분석 페이지 (단일 HTML + 전처리 산출물)
+!배당분석/
+배당분석/*
+!배당분석/index.html
+!배당분석/data.js
+!배당분석/detail.js
+!배당분석/plotly.min.js
+!배당분석/README.md
+!배당분석/src/
+배당분석/src/*
+!배당분석/src/build.py
+
+# 택사노미 개정 검토 문서 (설계팀 전달용)
+!배당결정/
+배당결정/*
+!배당결정/*.md
