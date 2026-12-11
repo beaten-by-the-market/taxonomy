@@ -354,7 +354,7 @@ const TRUST_METRICS = [
   { key: 'OperatingIncomeLoss', ko: '영업이익' },
   { key: 'ProfitLoss', ko: '당기순이익' },
 ];
-const HOW_KO = { direct: '정기보고서 직접', derived: '연간−3분기 파생', notfiled: '정기보고서 미제출', nodata: '대사불가', implausible: '업종/계정 상이' };
+const HOW_KO = { direct: '정기보고서 직접', derived: '연간−3분기 파생', annual: '사업보고서 연간 직접',notfiled: '정기보고서 미제출', nodata: '대사불가', implausible: '업종/계정 상이' };
 
 function jamWon(r, mkey) { const v = num(r, 'current', mkey, 'current'); return (v == null) ? null : Math.round(v * scaleFactor(r)); }
 function qLabel(end) { if (!end) return '-'; const [y, m] = end.split('-'); return `${y} ${Math.ceil(+m / 3)}Q`; }
@@ -369,7 +369,7 @@ function isQuarterlyCtx(c) {
 function fmtWon(v) { if (v == null) return '<span class="dash">-</span>'; const eok = v / 1e8; return Math.abs(eok) >= 10000 ? (eok / 10000).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) + '조' : Math.round(eok).toLocaleString('ko-KR') + '억'; }
 function shortWon(v) { if (v == null) return '-'; const eok = v / 1e8; return Math.abs(eok) >= 10000 ? (eok / 10000).toLocaleString('ko-KR', { maximumFractionDigits: 2 }) + '조' : Math.round(eok).toLocaleString('ko-KR') + '억'; }
 function asOfOf(r) { return state.analysisMode ? '9999-12-31' : (r.dt || '').slice(0, 10); }
-function revealed(rc, asOf) { return rc && (rc.how === 'direct' || rc.how === 'derived') && rc.rev && rc.rev <= asOf; }
+function revealed(rc, asOf) { return rc && (rc.how === 'direct' || rc.how === 'derived' || rc.how === 'annual') && rc.rev && rc.rev <= asOf; }
 
 /* 목록용 매출 수정폭 배지 — 가정된 지금(nowStr) 기준 공개된 확정만 */
 function listDelta(r) {
@@ -382,22 +382,30 @@ function listDelta(r) {
   return `<span class="ldelta ${cls}" title="매출 잠정 대비 확정 수정폭">${d > 0 ? '+' : ''}${d.toFixed(1)}%</span>`;
 }
 
-/* 같은 회사·기준의 공시들을 당해분기(end)로 모아 잠정/확정/수정폭 시계열 구성 */
+/* 연간(1/1~12/31) — 연간 실적만 잠정공시한 회사(POSCO홀딩스 등). Q4와 같은 end라 기간키는 start~end로 구분 */
+function isAnnualCtx(c) {
+  return !!(c && c.start && c.end && c.start.slice(5) === '01-01' && c.end.slice(5) === '12-31' && c.start.slice(0, 4) === c.end.slice(0, 4));
+}
+function periodLabel(c) { return isAnnualCtx(c) ? `${c.end.slice(0, 4)} 연간` : qLabel(c && c.end); }
+
+/* 같은 회사·기준의 공시들을 당해기간(분기 또는 연간)으로 모아 잠정/확정/수정폭 시계열 구성 */
 function trackRecord(r, asOf) {
   const peers = DATA.filter(x => x.code === r.code && x.basis === r.basis && x.ctx && x.ctx.CUR_Q)
-    .filter(x => isQuarterlyCtx(x.ctx.CUR_Q))                // 월별 잠정공시 제외(분기만)
+    .filter(x => isQuarterlyCtx(x.ctx.CUR_Q) || isAnnualCtx(x.ctx.CUR_Q))   // 월별 잠정공시 제외(분기·연간만)
     .filter(x => !x.sub)                                     // 자회사 대신공시(identifier·재무가 자회사 것) 제외
     .filter(x => (x.dt || '').slice(0, 10) <= asOf)          // as-of 이후 공시 자체도 미존재
-    .sort((a, b) => (a.ctx.CUR_Q.end || '').localeCompare(b.ctx.CUR_Q.end || '') || (a.dt || '').localeCompare(b.dt || ''));
-  // 기간(end)별 그룹 → 정정 버전 체인
-  const byEnd = new Map();
-  for (const p of peers) { const e = p.ctx.CUR_Q.end; (byEnd.get(e) || byEnd.set(e, []).get(e)).push(p); }
+    .sort((a, b) => (a.ctx.CUR_Q.end || '').localeCompare(b.ctx.CUR_Q.end || '')
+      || (a.ctx.CUR_Q.start || '').localeCompare(b.ctx.CUR_Q.start || '') || (a.dt || '').localeCompare(b.dt || ''));
+  // 기간(start~end)별 그룹 → 정정 버전 체인. end만 쓰면 같은 해 연간과 Q4가 한 그룹으로 섞인다.
+  const byKey = new Map();
+  for (const p of peers) { const k = p.ctx.CUR_Q.start + '~' + p.ctx.CUR_Q.end; (byKey.get(k) || byKey.set(k, []).get(k)).push(p); }
   const rows = [];
-  for (const [end, versions] of byEnd) {
+  for (const [key, versions] of byKey) {
     versions.sort((a, b) => (a.dt || '').localeCompare(b.dt || ''));
     const latest = versions[versions.length - 1];        // asOf 시점 현행본
     const first = versions[0];                            // 최초 발표(플래시)
-    versions.forEach(v => rows.push({ end, v, isLatest: v === latest, isFirst: v === first, nver: versions.length, restated: versions.length > 1 }));
+    const c = versions[0].ctx.CUR_Q, annual = isAnnualCtx(c), label = periodLabel(c);
+    versions.forEach(v => rows.push({ key, end: c.end, annual, label, v, isLatest: v === latest, isFirst: v === first, nver: versions.length, restated: versions.length > 1 }));
   }
   return rows;
 }
@@ -429,7 +437,7 @@ function trustTab(r) {
     ? `<div class="cred cred-fin">🏦 <b>대사불가(금융업종)</b> — 은행·보험·증권·금융지주는 매출·영업이익·순이익의 계정 정의가 정기보고서(DART)와 달라 잠정 대비 대사가 불가합니다. 아래는 잠정 발표치 추이만 표시합니다.</div>`
     : badge.length
       ? `<div class="cred">이 회사 <b>최초 잠정 발표</b> 정확도 <span class="credsub">(최초 공시 vs 확정 · 이 시점까지 공개분)</span>：` +
-        badge.map(b => `<b>${esc(b.ko)}</b> 평균 ±${b.avg.toFixed(2)}% <small>(${b.n}개 분기·최대 ${b.max.toFixed(1)}%)</small>`).join(' · ') + `</div>`
+        badge.map(b => `<b>${esc(b.ko)}</b> 평균 ±${b.avg.toFixed(2)}% <small>(${b.n}개 기간·최대 ${b.max.toFixed(1)}%)</small>`).join(' · ') + `</div>`
       : `<div class="cred cred-none">과거 확정 대사 데이터가 아직 없습니다 (이 시점 기준).</div>`;
 
   const seg = TRUST_METRICS.map(m =>
@@ -453,7 +461,7 @@ function trustTab(r) {
     const verTag = x.restated ? `<span class="vtag ${x.isLatest ? 'vcur' : 'vold'}">${x.isLatest ? '★현행' : '정정전'}</span>` : '';
     const rowcls = (isCur ? 'cur ' : '') + (x.restated && !x.isLatest ? 'old' : '');
     return `<tr class="${rowcls}">
-      <td class="q">${esc(qLabel(x.end))} ${verTag}${isCur ? '<span class="here">지금 이 공시</span>' : ''}<br><small>${esc((p.dt || '').slice(0, 10))} 공시</small></td>
+      <td class="q">${esc(x.label)} ${verTag}${isCur ? '<span class="here">지금 이 공시</span>' : ''}<br><small>${esc((p.dt || '').slice(0, 10))} 공시</small></td>
       <td class="n">${fmtWon(jam)}</td>
       <td class="n">${confCell}</td>
       <td class="n">${dCell}</td>
@@ -480,25 +488,26 @@ function trustTab(r) {
       <th>분기 / 공시</th><th class="n">잠정(공정공시)</th><th class="n">확정(정기보고서)</th><th class="n">수정폭</th><th>확정 공개</th>
     </tr></thead><tbody>${body || '<tr><td colspan="5" class="empty">해당 시점 기준 이력이 없습니다.</td></tr>'}</tbody></table>
     <div class="trustfoot">· 잠정=거래소 공정공시 감사전 실적, 확정=DART 정기보고서(검토/감사후). 당해분기(3M) 기준. 억/조원 표기.<br>
-      · 수정폭 = (확정−잠정)/|잠정|. Q4 확정치는 「사업보고서 연간 − 3분기 누계」로 파생.</div>`;
+      · 수정폭 = (확정−잠정)/|잠정|. Q4 확정치는 「사업보고서 연간 − 3분기 누계」로 파생.<br>
+      · 연간 실적만 잠정공시한 기간은 「YYYY 연간」으로 사업보고서 연간과 직접 대사(값 차트 제외, 괴리율·표에 표시).</div>`;
 }
 
 /* 분기별 1행 = 해당 지표 값이 담긴 '최초 발표' 버전.
    주의: HD현대 계열 등은 텍스트만 있는 조기 플래시(값=null)를 먼저 낸 뒤 상세 공시를 낸다.
    그 경우 절대 첫 공시(isFirst)가 아니라 '값이 있는 첫 버전'을 골라야 분기가 누락되지 않는다. */
 function trustChartRows(r, asOf, mk) {
-  const byEnd = new Map();
+  const byKey = new Map();
   for (const x of trackRecord(r, asOf)) {
-    if (!byEnd.has(x.end)) byEnd.set(x.end, []);
-    byEnd.get(x.end).push(x.v);   // 버전들은 dt 오름차순
+    if (!byKey.has(x.key)) byKey.set(x.key, { x, versions: [] });
+    byKey.get(x.key).versions.push(x.v);   // 버전들은 dt 오름차순
   }
   const finsec = !!r.finsec;   // 금융업종: 확정 대사불가(계정 정의 상이)
   const out = [];
-  for (const [end, versions] of byEnd) {
+  for (const { x, versions } of byKey.values()) {
     const chosen = versions.find(p => jamWon(p, mk) != null) || versions[versions.length - 1];
     const rc = chosen.recon, rev = !finsec && revealed(rc, asOf);
     out.push({
-      end, q: qLabel(end), dt: (chosen.dt || '').slice(0, 10), isCur: chosen.uid === r.uid,
+      end: x.end, q: x.label, annual: x.annual, dt: (chosen.dt || '').slice(0, 10), isCur: chosen.uid === r.uid,
       jam: jamWon(chosen, mk), conf: rev ? (rc.conf && rc.conf[mk]) : null,
       d: rev ? (rc.d && rc.d[mk]) : null, pending: !finsec && !rev, finunmatch: finsec,
     });
@@ -510,18 +519,25 @@ function renderTrustCharts(r) {
   for (const m of TRUST_METRICS) { renderOneTrustChart(r, m.key, m.ko); renderOneDevChart(r, m.key, m.ko); }
 }
 /* 괴리율(수정폭) 전용 바차트 — 값차트에선 단위가 커서 안 보이는 잠정↔확정 괴리를 % 스케일로 확대 */
+/* 값 차트와 괴리율 차트가 같은 x 위치를 쓰도록 공유하는 카테고리 축·좌우 여백.
+   두 차트가 서로 다른 행(확정대기 제외 등)이나 여백을 쓰면 분기 위치가 어긋난다. */
+const TRUST_MARGIN_LR = { l: 58, r: 16 };
+function trustXAxis(xs) {
+  return { type: 'category', categoryorder: 'array', categoryarray: xs, range: [-0.5, xs.length - 0.5], fixedrange: true, automargin: false };
+}
 function renderOneDevChart(r, mk, ko) {
   const el = document.getElementById('trustdev-' + mk);
   if (!el || typeof Plotly === 'undefined') return;
-  const rows = trustChartRows(r, asOfOf(r), mk).filter(o => typeof o.d === 'number');
-  if (!rows.length) {
+  const rows = trustChartRows(r, asOfOf(r), mk);   // 값 차트와 같은 행 — 확정대기 칸은 막대 없이 자리만 유지
+  if (!rows.some(o => typeof o.d === 'number')) {
     el.innerHTML = `<div class="chart-empty" style="min-height:64px">${r.finsec ? '금융업종 · 확정 대사불가 → 괴리율 없음' : '확정 공개 전 · 괴리율 없음'}</div>`;
     return;
   }
-  const xs = rows.map(o => o.q), ys = rows.map(o => Math.abs(o.d) < 0.005 ? 0 : o.d);   // ±0.00% 표기 정규화
-  const colors = ys.map(d => Math.abs(d) < 0.5 ? '#1a7a3a' : (d > 0 ? '#c0392b' : '#1558a6'));
-  const text = ys.map(d => `${d > 0 ? '+' : ''}${d.toFixed(2)}%`);
-  const amax = Math.max(...ys.map(Math.abs), 0.5);
+  const xs = rows.map(o => o.q);
+  const ys = rows.map(o => typeof o.d !== 'number' ? null : (Math.abs(o.d) < 0.005 ? 0 : o.d));   // ±0.00% 표기 정규화
+  const colors = ys.map(d => d == null || Math.abs(d) < 0.5 ? '#1a7a3a' : (d > 0 ? '#c0392b' : '#1558a6'));
+  const text = ys.map(d => d == null ? '' : `${d > 0 ? '+' : ''}${d.toFixed(2)}%`);
+  const amax = Math.max(...ys.filter(d => d != null).map(Math.abs), 0.5);
   const trace = {
     x: xs, y: ys, type: 'bar', marker: { color: colors }, width: 0.5,
     text, textposition: 'outside', textfont: { size: 10, color: '#445' }, cliponaxis: false,
@@ -529,9 +545,9 @@ function renderOneDevChart(r, mk, ko) {
   };
   const layout = {
     title: { text: '괴리율(수정폭) = (확정−잠정)/|잠정|', font: { size: 11, color: '#889' }, x: 0, xanchor: 'left' },
-    margin: { l: 46, r: 16, t: 24, b: 24 }, height: 158,
+    margin: { ...TRUST_MARGIN_LR, t: 24, b: 24 }, height: 158,
     paper_bgcolor: '#fff', plot_bgcolor: '#fff',
-    xaxis: { type: 'category', tickfont: { size: 10, color: '#556' }, fixedrange: true },
+    xaxis: { ...trustXAxis(xs), tickfont: { size: 10, color: '#556' } },
     yaxis: { range: [-amax * 1.4, amax * 1.4], zeroline: true, zerolinecolor: '#b8c2cf', zerolinewidth: 1.5, gridcolor: '#f2f5f9', ticksuffix: '%', tickfont: { size: 9, color: '#889' }, fixedrange: true },
     showlegend: false, hovermode: 'closest', bargap: 0.45,
   };
@@ -541,25 +557,28 @@ function renderOneTrustChart(r, mk, ko) {
   const el = document.getElementById('trustchart-' + mk);
   if (!el || typeof Plotly === 'undefined') return;
   const asOf = asOfOf(r);
+  // 괴리율 차트와 x칸을 맞추려고 행은 전부 쓰되, 연간(12M) 칸은 점을 찍지 않는다(분기와 섞으면 y축이 4배로 눌림).
+  // 연간 칸에는 아래 금액·수정폭 라벨만 표시.
   const rows = trustChartRows(r, asOf, mk);
-  if (rows.length < 1) { el.innerHTML = `<div class="chart-empty">${esc(ko)} · 표시할 대사 이력이 없습니다.</div>`; return; }
+  if (!rows.some(o => !o.annual)) { el.innerHTML = `<div class="chart-empty">${esc(ko)} · 표시할 대사 이력이 없습니다.</div>`; return; }
 
-  // 단위 선택
-  const vals = rows.flatMap(o => [o.jam, o.conf]).filter(v => v != null).map(Math.abs);
+  // 단위 선택(분기 값 기준)
+  const vals = rows.filter(o => !o.annual).flatMap(o => [o.jam, o.conf]).filter(v => v != null).map(Math.abs);
   const mx = Math.max(...vals, 1);
   const [div, unit] = mx >= 1e12 ? [1e12, '조원'] : mx >= 1e8 ? [1e8, '억원'] : [1, '원'];
   const xs = rows.map(o => o.q);
   const sc = v => v == null ? null : v / div;
+  const pt = (o, v) => o.annual ? null : sc(v);   // 연간 칸은 점 생략
 
   const finsec = !!r.finsec;
   const jamTrace = {
-    x: xs, y: rows.map(o => sc(o.jam)), name: '잠정(공정공시)', mode: 'markers', type: 'scatter',
+    x: xs, y: rows.map(o => pt(o, o.jam)), name: '잠정(공정공시)', mode: 'markers', type: 'scatter',
     marker: { symbol: 'circle-open', size: 15, color: '#12518a', line: { width: 2.5, color: '#12518a' } },
     hovertemplate: '%{x} 잠정<br>%{y:,.2f} ' + unit + '<extra></extra>',
   };
   const traces = [jamTrace];
   if (!finsec) traces.push({          // 금융업종은 확정 대사불가 → 확정 점 미표시
-    x: xs, y: rows.map(o => sc(o.conf)), name: '확정(정기보고서)', mode: 'markers', type: 'scatter',
+    x: xs, y: rows.map(o => pt(o, o.conf)), name: '확정(정기보고서)', mode: 'markers', type: 'scatter',
     marker: { symbol: 'circle', size: 13, color: '#1a7a3a', line: { width: 2, color: '#fff' } },
     hovertemplate: '%{x} 확정<br>%{y:,.2f} ' + unit + '<extra></extra>',
   });
@@ -579,7 +598,7 @@ function renderOneTrustChart(r, mk, ko) {
   });
   // 현재(잠정) 수준 기준선 + 정정대기 분기 수직선
   const shapes = [];
-  const last = rows[rows.length - 1];
+  const last = rows.filter(o => !o.annual).pop();   // 기준선은 마지막 분기 잠정(연간 값이면 y축이 늘어남)
   if (last && last.jam != null) shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: sc(last.jam), y1: sc(last.jam), line: { color: '#c3ccd6', width: 1, dash: 'dash' } });
   const pend = rows.find(o => o.pending);
   if (pend) shapes.push({ type: 'line', xref: 'x', x0: pend.q, x1: pend.q, yref: 'paper', y0: 0, y1: 1, line: { color: '#c3ccd6', width: 1, dash: 'dash' } });
@@ -587,11 +606,11 @@ function renderOneTrustChart(r, mk, ko) {
   const subtitle = finsec ? '(금융업종 · 확정 대사불가)' : '(최초발표 기준)';
   const layout = {
     title: { text: `${ko} · ${finsec ? '잠정 추이' : '잠정 vs 확정'} <span style="font-size:10px;color:#889">${subtitle}</span>`, font: { size: 13, color: '#0b3d68' }, x: 0, xanchor: 'left' },
-    margin: { l: 58, r: 16, t: 34, b: 62 }, height: 316,
+    margin: { ...TRUST_MARGIN_LR, t: 34, b: 62 }, height: 316,
     paper_bgcolor: '#fff', plot_bgcolor: '#fff',
-    xaxis: { showgrid: false, showticklabels: false, ticks: '', fixedrange: true },
+    xaxis: { ...trustXAxis(xs), showgrid: false, showticklabels: false, ticks: '' },
     yaxis: { title: { text: unit, font: { size: 11, color: '#889' } }, gridcolor: '#eef1f5', griddash: 'dash', zeroline: false, tickfont: { size: 10, color: '#667' }, fixedrange: true },
-    legend: { orientation: 'h', x: 1, xanchor: 'right', y: 1.16, font: { size: 11 } },
+    legend: { orientation: 'h', x: 1, xanchor: 'right', y: 1.16, font: { size: 11 }, bgcolor: '#f3f6fa', bordercolor: '#cfd8e3', borderwidth: 1 },   // 범례를 상자로 구분(데이터 점과 혼동 방지)
     annotations: anns, shapes: shapes, hovermode: 'closest',
   };
   Plotly.newPlot(el, traces, layout, { displayModeBar: false, responsive: true });
